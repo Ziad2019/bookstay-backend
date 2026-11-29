@@ -21,7 +21,6 @@ export class OwnerKycRequest {
   /**
    * Human-readable code shown in Admin Owner KYC Queue (e.g., "REQ-001")
    */
-  @Index({ unique: true })
   @Column({ type: 'varchar', length: 20, unique: true })
   reference_code: string;
 

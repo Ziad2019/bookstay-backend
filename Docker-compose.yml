@@ -34,11 +34,16 @@ services:
 
   backend:
     profiles: ["app"]
-    build: .
+    build:
+      context: .
+      target: development
     restart: unless-stopped
     ports:
       - "5001:5001"
+    env_file:
+      - .env
     environment:
+      # environment بتغلب على env_file، فكده الهوستات صح جوه الشبكة
       NODE_ENV: development
       PORT: 5001
       DB_HOST: postgres
@@ -48,8 +53,9 @@ services:
       DB_NAME: bookstay_db
       REDIS_HOST: redis
       REDIS_PORT: 6379
-    env_file:
-      - .env
+    volumes:
+      - .:/app
+      - /app/node_modules
     depends_on:
       postgres:
         condition: service_healthy

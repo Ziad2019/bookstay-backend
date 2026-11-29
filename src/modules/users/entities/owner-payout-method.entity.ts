@@ -10,7 +10,7 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Exclude } from 'class-transformer';
-import { EncryptionTransformer } from '../../common/transformers/encryption.transformer';
+import { EncryptionTransformer } from '../../../common/transformers/encryption.transformer';
 import { PayoutMethodType } from '../enums/user.enums';
 import { User } from './user.entity';
 

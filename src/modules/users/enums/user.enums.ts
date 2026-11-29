@@ -16,25 +16,25 @@ export enum UserStatus {
 
 export enum UserBadge {
   NONE = 'none',
-  VERIFIED = 'verified', // "معتمد / موثق" badge in Admin Users & Client Host Card
-  VIP = 'vip',           // "مميز" badge in Admin Users table
+  VERIFIED = 'verified', // "Verified" badge in Admin Users & Client Host Card
+  VIP = 'vip',           // "Featured" badge in Admin Users table
 }
 
 export enum KycDocumentType {
-  NATIONAL_ID = 'national_id', // بطاقة رقم قومي (14 رقم)
-  PASSPORT = 'passport',       // جواز سفر
+  NATIONAL_ID = 'national_id', // National ID card (14 digits)
+  PASSPORT = 'passport',       // Passport
 }
 
 export enum KycRequestStatus {
-  PENDING_REVIEW = 'pending_review',   // جديد — قيد الانتظار
-  UNDER_REVIEW = 'under_review',       // تحت المراجعة
-  NEEDS_DOCUMENTS = 'needs_documents', // يحتاج مستندات إضافية
-  APPROVED = 'approved',               // مقبول
-  REJECTED = 'rejected',               // مرفوض
+  PENDING_REVIEW = 'pending_review',   // New - awaiting review
+  UNDER_REVIEW = 'under_review',       // Under review
+  NEEDS_DOCUMENTS = 'needs_documents', // Needs additional documents
+  APPROVED = 'approved',               // Approved
+  REJECTED = 'rejected',               // Rejected
 }
 
 export enum PayoutMethodType {
-  BANK_ACCOUNT = 'bank_account',   // حساب بنكي
+  BANK_ACCOUNT = 'bank_account',   // Bank account
   INSTAPAY = 'instapay',           // InstaPay
-  VODAFONE_CASH = 'vodafone_cash', // فودافون كاش
+  VODAFONE_CASH = 'vodafone_cash', // Vodafone Cash
 }

@@ -9,7 +9,8 @@ import {
   UpdateDateColumn,
 } from 'typeorm';
 import { Exclude } from 'class-transformer';
-import { EncryptionTransformer } from '../../common/transformers/encryption.transformer';
+import { EncryptionTransformer } from '../../../common/transformers/encryption.transformer';
+import { NumericTransformer } from '../../../common/transformers/numeric.transformer';
 import {
   KycDocumentType,
   UserBadge,
@@ -40,11 +41,9 @@ export class User {
   @Column({ type: 'varchar', length: 80 })
   last_name: string;
 
-  @Index({ unique: true })
   @Column({ type: 'varchar', length: 150, unique: true })
   email: string;
 
-  @Index({ unique: true })
   @Column({ type: 'varchar', length: 20, unique: true })
   phone: string;
 
@@ -64,7 +63,7 @@ export class User {
   @Column({ type: 'boolean', default: false })
   two_factor_enabled: boolean;
 
-  // Address fields (Owner KYC Step 3 & Admin Tenant CRM "المدينة")
+  // Address fields (Owner KYC Step 3 & Admin Tenant CRM "City")
   @Column({ type: 'varchar', length: 80, nullable: true })
   governorate: string | null;
 
@@ -95,22 +94,46 @@ export class User {
   tax_number: string | null;
 
   // Host & Tenant Metrics (Displayed in Client Host Card, Owner Earnings & Admin Users CRM)
-  @Column({ type: 'decimal', precision: 5, scale: 2, default: 100.0 })
+  @Column({
+    type: 'decimal',
+    precision: 5,
+    scale: 2,
+    default: 100.0,
+    transformer: new NumericTransformer(),
+  })
   response_rate: number;
 
   @Column({ type: 'int', default: 60 })
   response_time_mins: number;
 
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0.0 })
+  @Column({
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0.0,
+    transformer: new NumericTransformer(),
+  })
   withdrawable_balance: number;
 
-  @Column({ type: 'decimal', precision: 12, scale: 2, default: 0.0 })
+  @Column({
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0.0,
+    transformer: new NumericTransformer(),
+  })
   total_spent: number;
 
   @Column({ type: 'int', default: 0 })
   bookings_count: number;
 
-  @Column({ type: 'decimal', precision: 3, scale: 2, nullable: true })
+  @Column({
+    type: 'decimal',
+    precision: 3,
+    scale: 2,
+    nullable: true,
+    transformer: new NumericTransformer(),
+  })
   avg_rating: number | null;
 
   @Column({ type: 'timestamptz', nullable: true })

@@ -1,24 +1,33 @@
-// Path: src/users/users.service.ts
+// Path: src/modules/users/users.service.ts
 import {
   BadRequestException,
   ConflictException,
   Injectable,
   NotFoundException,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
-import { User } from './entities/user.entity.js';
-import { OwnerKycRequest } from './entities/owner-kyc-request.entity.js';
-import { OwnerPayoutMethod } from './entities/owner-payout-method.entity.js';
-import { CreateClientDto } from './dto/create-client.dto.js';
-import { KycRequestStatus, UserBadge, UserRole, UserStatus } from './enums/user.enums.js';
-import { RegisterOwnerKycDto } from './dto/register-owner-kyc.dto.js';
-import { maskFinancialIdentifier } from '../../common/utils/masking.util.js';
-import { CreatePayoutMethodDto } from './dto/create-payout-method.dto.js';
-import { AdminFilterUsersDto, AdminReviewOwnerKycDto, AdminUpdateUserStatusDto } from './dto/admin-users.dto.js';
-import { UpdateUserProfileDto } from './dto/update-user-profile.dto.js';
+import { User } from './entities/user.entity';
+import { OwnerKycRequest } from './entities/owner-kyc-request.entity';
+import { OwnerPayoutMethod } from './entities/owner-payout-method.entity';
+import { CreateClientDto } from './dto/create-client.dto';
+import { KycRequestStatus, UserBadge, UserRole, UserStatus } from './enums/user.enums';
+import { RegisterOwnerKycDto } from './dto/register-owner-kyc.dto';
+import {
+  maskFinancialIdentifier,
+  maskNationalId,
+} from '../../common/utils/masking.util';
+import { CreatePayoutMethodDto } from './dto/create-payout-method.dto';
+import { AdminFilterUsersDto, AdminReviewOwnerKycDto, AdminUpdateUserStatusDto } from './dto/admin-users.dto';
+import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 
+
+/** Escapes LIKE wildcards so user input is matched literally. */
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
 
 @Injectable()
 export class UsersService {
@@ -91,7 +100,11 @@ export class UsersService {
       });
       const savedOwner = await manager.save(User, owner);
 
-      // 2. Generate sequential human-readable reference code (e.g., REQ-001)
+      // 2. Generate sequential human-readable reference code (e.g., REQ-001).
+      // count()+1 is racy under READ COMMITTED (two concurrent signups read the
+      // same count and collide on the unique index), so serialise code
+      // generation with a transaction-scoped advisory lock.
+      await manager.query('SELECT pg_advisory_xact_lock(7001)');
       const count = await manager.count(OwnerKycRequest);
       const reference_code = `REQ-${String(count + 1).padStart(3, '0')}`;
 
@@ -150,9 +163,12 @@ export class UsersService {
    * Retrieves the authenticated user's profile with masked payout methods & KYC status
    */
   async getMyProfile(userId: string): Promise<User> {
+    // TypeORM drops `undefined` where-conditions, which would return the FIRST
+    // user in the table. Never query without a real id.
+    if (!userId) throw new UnauthorizedException('Authentication required');
     const user = await this.userRepo.findOne({
       where: { id: userId },
-      relations: ['payout_methods', 'kyc_requests'],
+      relations: { payout_methods: true, kyc_requests: true },
     });
     if (!user) throw new NotFoundException('User not found');
     return user;
@@ -162,9 +178,12 @@ export class UsersService {
     userId: string,
     dto: UpdateUserProfileDto,
   ): Promise<User> {
-    const user = await this.getMyProfile(userId);
+    if (!userId) throw new UnauthorizedException('Authentication required');
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
     Object.assign(user, dto);
-    return this.userRepo.save(user);
+    await this.userRepo.save(user);
+    return this.getMyProfile(userId);
   }
 
   async addPayoutMethod(
@@ -178,42 +197,62 @@ export class UsersService {
       );
     }
 
-    if (dto.is_default) {
-      await this.payoutRepo.update(
-        { owner_id: ownerId },
-        { is_default: false },
-      );
-    }
+    // Clearing the old default and inserting the new one must be atomic,
+    // otherwise a failure in between leaves the owner with no default.
+    return this.dataSource.transaction(async (manager) => {
+      if (dto.is_default) {
+        await manager.update(
+          OwnerPayoutMethod,
+          { owner_id: ownerId },
+          { is_default: false },
+        );
+      }
 
-    const method = this.payoutRepo.create({
-      owner_id: ownerId,
-      method_type: dto.method_type,
-      bank_name: dto.bank_name?.trim() || null,
-      account_holder_name: dto.account_holder_name?.trim() || null,
-      account_identifier_enc: dto.account_identifier.trim(),
-      account_identifier_masked: maskFinancialIdentifier(
-        dto.account_identifier,
-      ),
-      iban_enc: dto.iban ? dto.iban.toUpperCase().trim() : null,
-      iban_masked: dto.iban ? maskFinancialIdentifier(dto.iban) : null,
-      is_default: dto.is_default ?? false,
+      const method = manager.create(OwnerPayoutMethod, {
+        owner_id: ownerId,
+        method_type: dto.method_type,
+        bank_name: dto.bank_name?.trim() || null,
+        account_holder_name: dto.account_holder_name?.trim() || null,
+        account_identifier_enc: dto.account_identifier.trim(),
+        account_identifier_masked: maskFinancialIdentifier(
+          dto.account_identifier,
+        ),
+        iban_enc: dto.iban ? dto.iban.toUpperCase().trim() : null,
+        iban_masked: dto.iban ? maskFinancialIdentifier(dto.iban) : null,
+        is_default: dto.is_default ?? false,
+      });
+
+      return manager.save(OwnerPayoutMethod, method);
     });
-
-    return this.payoutRepo.save(method);
   }
 
   async removePayoutMethod(ownerId: string, methodId: string): Promise<void> {
-    const count = await this.payoutRepo.count({ where: { owner_id: ownerId } });
-    if (count <= 1) {
-      throw new BadRequestException(
-        'Cannot delete your only payout method; at least one active payout method is required',
-      );
-    }
-    const res = await this.payoutRepo.delete({
-      id: methodId,
-      owner_id: ownerId,
+    await this.dataSource.transaction(async (manager) => {
+      const methods = await manager.find(OwnerPayoutMethod, {
+        where: { owner_id: ownerId },
+        order: { created_at: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const target = methods.find((m) => m.id === methodId);
+      if (!target) throw new NotFoundException('Payout method not found');
+      if (methods.length <= 1) {
+        throw new BadRequestException(
+          'Cannot delete your only payout method; at least one active payout method is required',
+        );
+      }
+
+      await manager.delete(OwnerPayoutMethod, { id: methodId });
+
+      // Keep the invariant "an owner always has a default method".
+      if (target.is_default) {
+        const next = methods.find((m) => m.id !== methodId);
+        if (next) {
+          await manager.update(OwnerPayoutMethod, next.id, {
+            is_default: true,
+          });
+        }
+      }
     });
-    if (!res.affected) throw new NotFoundException('Payout method not found');
   }
 
   /**
@@ -221,7 +260,7 @@ export class UsersService {
    */
   async getPublicHostCard(ownerId: string) {
     const owner = await this.userRepo.findOne({
-      where: { id: ownerId, role: UserRole.OWNER },
+      where: { id: ownerId, role: UserRole.OWNER, status: UserStatus.ACTIVE },
     });
     if (!owner) throw new NotFoundException('Host not found');
 
@@ -229,12 +268,11 @@ export class UsersService {
       id: owner.id,
       display_name: `${owner.first_name} ${owner.last_name}`,
       joined_year: owner.created_at.getFullYear(),
-      is_verified_host:
-        owner.badge === UserBadge.VERIFIED ||
-        owner.status === UserStatus.ACTIVE,
-      response_rate: Number(owner.response_rate),
+      // Verified means KYC-approved (badge), not merely "account is active".
+      is_verified_host: owner.badge === UserBadge.VERIFIED,
+      response_rate: owner.response_rate,
       response_time_mins: owner.response_time_mins,
-      avg_rating: owner.avg_rating ? Number(owner.avg_rating) : null,
+      avg_rating: owner.avg_rating,
     };
   }
 
@@ -261,7 +299,7 @@ export class UsersService {
       qb.andWhere('u.city = :city', { city: dto.city });
     }
     if (dto.search) {
-      const q = `%${dto.search.trim()}%`;
+      const q = `%${escapeLike(dto.search.trim())}%`;
       qb.andWhere(
         new Brackets((b) => {
           b.where("CONCAT(u.first_name, ' ', u.last_name) ILIKE :q", { q })
@@ -356,7 +394,7 @@ export class UsersService {
       qb.andWhere('req.status = :status', { status });
     }
     if (search) {
-      const q = `%${search.trim()}%`;
+      const q = `%${escapeLike(search.trim())}%`;
       qb.andWhere(
         new Brackets((b) => {
           b.where('req.reference_code ILIKE :q', { q })
@@ -409,10 +447,24 @@ export class UsersService {
     return this.dataSource.transaction(async (manager) => {
       const kycReq = await manager.findOne(OwnerKycRequest, {
         where: { id: requestId },
-        relations: ['owner'],
+        relations: { owner: true },
+        lock: { mode: 'pessimistic_write', tables: ['owner_kyc_requests'] },
       });
       if (!kycReq) throw new NotFoundException('KYC request not found');
 
+      // Approved/rejected are final; re-reviewing would let an admin flip a
+      // decision (or silently demote an approved owner back to pending).
+      if (
+        kycReq.status === KycRequestStatus.APPROVED ||
+        kycReq.status === KycRequestStatus.REJECTED
+      ) {
+        throw new BadRequestException(
+          `This KYC request is already ${kycReq.status} and can no longer be reviewed`,
+        );
+      }
+      if (kycReq.owner.role !== UserRole.OWNER) {
+        throw new BadRequestException('KYC requests apply to owners only');
+      }
       kycReq.status = dto.status;
       kycReq.admin_notes = dto.admin_notes?.trim() || null;
       kycReq.reviewed_by_id = adminId;
