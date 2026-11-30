@@ -1,7 +1,7 @@
-// Path: src/users/dto/create-client.dto.ts
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsEmail,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -32,7 +32,7 @@ export class CreateClientDto {
   last_name: string;
 
   @ApiProperty({
-    description: 'Unique email address',
+    description: 'Unique email address (case-insensitive)',
     example: 'ahmed@example.com',
     maxLength: 150,
   })
@@ -64,12 +64,22 @@ export class CreateClientDto {
   password: string;
 
   @ApiPropertyOptional({
-    description: 'City of residence',
-    example: 'Damietta',
-    maxLength: 80,
+    description: 'Preferred UI language',
+    enum: ['ar', 'en'],
+    default: 'ar',
+    example: 'ar',
   })
   @IsOptional()
-  @IsString()
-  @MaxLength(80)
-  city?: string;
+  @IsIn(['ar', 'en'])
+  preferred_lang?: string;
+
+  @ApiPropertyOptional({
+    description: 'Preferred currency (3-letter ISO code)',
+    enum: ['EGP', 'SAR', 'AED'],
+    default: 'EGP',
+    example: 'EGP',
+  })
+  @IsOptional()
+  @IsIn(['EGP', 'SAR', 'AED'])
+  preferred_currency?: string;
 }

@@ -1,5 +1,4 @@
-// Path: src/users/dto/register-owner-kyc.dto.ts
-import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   ArrayMinSize,
@@ -13,6 +12,7 @@ import {
   Matches,
   MaxLength,
   registerDecorator,
+  ValidateIf,
   ValidateNested,
   ValidationArguments,
   ValidationOptions,
@@ -45,15 +45,7 @@ function IsValidIdNumber(options?: ValidationOptions) {
     });
 }
 
-/**
- * `city` is OMITTED from the parent and redeclared below as required.
- * class-validator inherits decorators from the parent class, so simply
- * redeclaring `city` would keep the parent's @IsOptional() and let a missing
- * city through (-> crash at `dto.city.trim()`).
- */
-export class RegisterOwnerKycDto extends OmitType(CreateClientDto, [
-  'city',
-] as const) {
+export class RegisterOwnerKycDto extends CreateClientDto {
   // Step 1: Optional Backup Phone
   @ApiPropertyOptional({
     description: 'Optional backup 11-digit Egyptian mobile number',
@@ -74,11 +66,9 @@ export class RegisterOwnerKycDto extends OmitType(CreateClientDto, [
   @IsEnum(KycDocumentType)
   national_id_type: KycDocumentType;
 
-  // Always required (passport number or national ID). The strict 14-digit
-  // format only applies to national IDs; a plain @ValidateIf here would skip
-  // ALL checks for passports, letting an empty value through.
   @ApiProperty({
-    description: '14-digit Egyptian National ID (starting with 2 or 3) or passport number',
+    description:
+      '14-digit Egyptian National ID (starting with 2 or 3) or passport number',
     example: '29901011234567',
     maxLength: 30,
   })
@@ -89,28 +79,30 @@ export class RegisterOwnerKycDto extends OmitType(CreateClientDto, [
   national_id_number: string;
 
   @ApiProperty({
-    description: 'Private object key / URL for front of ID document',
+    description: 'Private object-storage key for front of ID document',
     example: 'kyc/owner-1/id-front.jpg',
   })
   @IsString()
   @IsNotEmpty()
-  id_front_url: string;
+  id_front_key: string;
 
-  @ApiProperty({
-    description: 'Private object key / URL for back of ID document',
+  @ApiPropertyOptional({
+    description:
+      'Private object-storage key for back of ID document (required for national_id, null/omitted for passport)',
     example: 'kyc/owner-1/id-back.jpg',
   })
+  @ValidateIf((o) => o.national_id_type === KycDocumentType.NATIONAL_ID)
   @IsString()
   @IsNotEmpty()
-  id_back_url: string;
+  id_back_key?: string | null;
 
   @ApiProperty({
-    description: 'Private object key / URL for selfie holding ID document',
+    description: 'Private object-storage key for selfie holding ID document',
     example: 'kyc/owner-1/selfie.jpg',
   })
   @IsString()
   @IsNotEmpty()
-  selfie_with_id_url: string;
+  selfie_key: string;
 
   // Step 3: Current Address, Payout Methods & Optional Tax Info
   @ApiProperty({
@@ -165,12 +157,12 @@ export class RegisterOwnerKycDto extends OmitType(CreateClientDto, [
   tax_number?: string;
 
   @ApiPropertyOptional({
-    description: 'Optional private object key / URL for tax document',
+    description: 'Optional private object-storage key for tax document',
     example: 'kyc/owner-1/tax-card.pdf',
   })
   @IsOptional()
   @IsString()
-  tax_document_url?: string;
+  tax_document_key?: string;
 
   // Step 4: Terms Acceptance
   @ApiProperty({

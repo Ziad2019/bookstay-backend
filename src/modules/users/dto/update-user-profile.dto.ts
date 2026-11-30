@@ -1,7 +1,7 @@
-// Path: src/users/dto/update-user-profile.dto.ts
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   IsBoolean,
+  IsIn,
   IsOptional,
   IsString,
   Matches,
@@ -38,7 +38,25 @@ export class UpdateUserProfileDto {
   backup_phone?: string;
 
   @ApiPropertyOptional({
-    description: 'Governorate',
+    description: 'Preferred UI language',
+    enum: ['ar', 'en'],
+    example: 'ar',
+  })
+  @IsOptional()
+  @IsIn(['ar', 'en'])
+  preferred_lang?: string;
+
+  @ApiPropertyOptional({
+    description: 'Preferred currency (3-letter ISO code)',
+    enum: ['EGP', 'SAR', 'AED'],
+    example: 'EGP',
+  })
+  @IsOptional()
+  @IsIn(['EGP', 'SAR', 'AED'])
+  preferred_currency?: string;
+
+  @ApiPropertyOptional({
+    description: 'Governorate (owner accounts only)',
     example: 'Damietta',
     maxLength: 80,
   })
@@ -48,7 +66,7 @@ export class UpdateUserProfileDto {
   governorate?: string;
 
   @ApiPropertyOptional({
-    description: 'City',
+    description: 'City (owner accounts only)',
     example: 'Ras El Bar',
     maxLength: 80,
   })
@@ -58,7 +76,7 @@ export class UpdateUserProfileDto {
   city?: string;
 
   @ApiPropertyOptional({
-    description: 'Detailed street address',
+    description: 'Detailed street address (owner accounts only)',
     example: 'Street 51, Building 12, Ras El Bar',
   })
   @IsOptional()

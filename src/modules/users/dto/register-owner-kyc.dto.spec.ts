@@ -1,9 +1,13 @@
 import 'reflect-metadata';
+import { randomBytes } from 'crypto';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { RegisterOwnerKycDto } from './register-owner-kyc.dto';
-import { maskNationalId } from '../../../common/utils/masking.util';
-import { EncryptionTransformer } from '../../../common/transformers/encryption.transformer';
+import { maskTail } from '../../../common/utils/mask.util';
+import {
+  encryptedStringTransformer,
+  resetEncryptionKeyCache,
+} from '../../../common/crypto/encryption.transformer';
 
 const valid = {
   first_name: 'Ali',
@@ -13,9 +17,9 @@ const valid = {
   password: 'Passw0rdX',
   national_id_type: 'national_id',
   national_id_number: '29805121234567',
-  id_front_url: 'a',
-  id_back_url: 'b',
-  selfie_with_id_url: 'c',
+  id_front_key: 'kyc/ali/front.jpg',
+  id_back_key: 'kyc/ali/back.jpg',
+  selfie_key: 'kyc/ali/selfie.jpg',
   governorate: 'Damietta',
   city: 'Ras El Bar',
   detailed_address: 'Street 1',
@@ -34,7 +38,7 @@ describe('RegisterOwnerKycDto', () => {
     expect(await errorsFor({})).toEqual([]);
   });
 
-  it('requires city (parent @IsOptional must not leak through)', async () => {
+  it('requires city', async () => {
     expect(await errorsFor({ city: undefined })).toContain('city');
   });
 
@@ -44,38 +48,52 @@ describe('RegisterOwnerKycDto', () => {
     );
   });
 
-  it('still requires an id number for passports', async () => {
+  it('allows null/omitted id_back_key for passports but still requires national_id_number', async () => {
     expect(
-      await errorsFor({ national_id_type: 'passport', national_id_number: undefined }),
+      await errorsFor({
+        national_id_type: 'passport',
+        national_id_number: undefined,
+        id_back_key: undefined,
+      }),
     ).toContain('national_id_number');
     expect(
-      await errorsFor({ national_id_type: 'passport', national_id_number: 'A1234567' }),
+      await errorsFor({
+        national_id_type: 'passport',
+        national_id_number: 'A1234567',
+        id_back_key: null,
+      }),
     ).toEqual([]);
   });
 });
 
-describe('masking', () => {
-  it('keeps only the last 4 digits', () => {
-    expect(maskNationalId('29805121234567')).toBe('XXXXXXXXXX4567');
+describe('maskTail', () => {
+  it('keeps only the last 4 characters', () => {
+    expect(maskTail('29801011234567')).toBe('**********4567');
   });
 });
 
-describe('EncryptionTransformer', () => {
+describe('encryptedStringTransformer (BYTEA AES-256-GCM)', () => {
   const OLD = process.env.ENCRYPTION_KEY;
   afterEach(() => {
     process.env.ENCRYPTION_KEY = OLD;
+    resetEncryptionKeyCache();
   });
 
-  it('round-trips with a valid key', () => {
-    process.env.ENCRYPTION_KEY = 'ab'.repeat(32);
-    const t = new EncryptionTransformer();
-    const enc = t.to('secret')!;
-    expect(enc).not.toContain('secret');
-    expect(t.from(enc)).toBe('secret');
+  it('round-trips with a valid 32-byte base64 key and preserves undefined', () => {
+    process.env.ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    resetEncryptionKeyCache();
+    expect(encryptedStringTransformer.to(undefined)).toBeUndefined();
+    expect(encryptedStringTransformer.to(null)).toBeNull();
+    const enc = encryptedStringTransformer.to('secret') as Buffer;
+    expect(Buffer.isBuffer(enc)).toBe(true);
+    expect(enc[0]).toBe(0x01);
+    expect(enc.toString('utf8')).not.toContain('secret');
+    expect(encryptedStringTransformer.from(enc)).toBe('secret');
   });
 
   it('refuses to run without a valid key', () => {
     delete process.env.ENCRYPTION_KEY;
-    expect(() => new EncryptionTransformer().to('x')).toThrow(/ENCRYPTION_KEY/);
+    resetEncryptionKeyCache();
+    expect(() => encryptedStringTransformer.to('x')).toThrow(/ENCRYPTION_KEY/);
   });
 });

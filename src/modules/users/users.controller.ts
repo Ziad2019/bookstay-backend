@@ -1,4 +1,3 @@
-// Path: src/users/users.controller.ts
 import {
   Body,
   ClassSerializerInterceptor,
@@ -10,18 +9,20 @@ import {
   Patch,
   Post,
   Query,
-  Req,
+  UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
-  ApiHeader,
   ApiOperation,
   ApiParam,
   ApiQuery,
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
+import { CurrentUser, Public, Roles } from '../../auth/decorators/auth.decorators';
+import { JwtAuthGuard, RolesGuard } from '../../auth/guards/auth.guards';
+import type { AuthenticatedUser } from '../../auth/interfaces/jwt-payload.interface';
 import { UsersService } from './users.service';
 import { CreateClientDto } from './dto/create-client.dto';
 import { RegisterOwnerKycDto } from './dto/register-owner-kyc.dto';
@@ -30,7 +31,7 @@ import {
   AdminReviewOwnerKycDto,
   AdminUpdateUserStatusDto,
 } from './dto/admin-users.dto';
-import { KycRequestStatus } from './enums/user.enums';
+import { KycRequestStatus, UserRole } from './enums/user.enums';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
 import { CreatePayoutMethodDto } from './dto/create-payout-method.dto';
 
@@ -42,6 +43,7 @@ export class UsersController {
 
   // --- Public Onboarding & Host Profile Endpoints ---
 
+  @Public()
   @Post('users/register/client')
   @ApiOperation({ summary: 'Register a new client account' })
   @ApiResponse({ status: 201, description: 'Client registered successfully' })
@@ -51,15 +53,23 @@ export class UsersController {
     return this.usersService.createClient(dto);
   }
 
+  @Public()
   @Post('users/register/owner-kyc')
-  @ApiOperation({ summary: 'Register a new property owner with KYC documents and payout methods' })
-  @ApiResponse({ status: 201, description: 'Owner account and KYC request created' })
+  @ApiOperation({
+    summary:
+      'Register a new property owner with KYC documents and payout methods',
+  })
+  @ApiResponse({
+    status: 201,
+    description: 'Owner account (pending_review) and KYC request created',
+  })
   @ApiResponse({ status: 400, description: 'Validation error' })
   @ApiResponse({ status: 409, description: 'Email or phone already exists' })
   async registerOwnerKyc(@Body() dto: RegisterOwnerKycDto) {
     return this.usersService.registerOwnerWithKyc(dto);
   }
 
+  @Public()
   @Get('users/hosts/:ownerId')
   @ApiOperation({ summary: 'Get public host profile card by owner UUID' })
   @ApiParam({ name: 'ownerId', description: 'Owner UUID', format: 'uuid' })
@@ -70,86 +80,114 @@ export class UsersController {
   }
 
   // --- Authenticated Profile & Owner Payout Endpoints ---
-  // Note: Attach @UseGuards(JwtAuthGuard, RolesGuard) once AuthModule is wired
 
-  @Get('users/me')
+  @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT-auth')
-  @ApiHeader({
-    name: 'x-user-id',
-    required: false,
-    description: 'User UUID header for testing when JWT guard is not attached',
-  })
+  @Get('users/me')
   @ApiOperation({ summary: 'Get current user profile' })
   @ApiResponse({ status: 200, description: 'User profile returned' })
-  @ApiResponse({ status: 404, description: 'User not found' })
-  async getMyProfile(@Req() req: any) {
-    const userId = req.user?.id || req.headers['x-user-id'];
-    return this.usersService.getMyProfile(userId);
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async getMyProfile(@CurrentUser() user: AuthenticatedUser) {
+    return this.usersService.getMyProfile(user.id);
   }
 
-  @Patch('users/me')
+  @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT-auth')
-  @ApiHeader({
-    name: 'x-user-id',
-    required: false,
-    description: 'User UUID header for testing when JWT guard is not attached',
-  })
+  @Patch('users/me')
   @ApiOperation({ summary: 'Update current user profile' })
   @ApiResponse({ status: 200, description: 'Profile updated successfully' })
   @ApiResponse({ status: 400, description: 'Validation error' })
-  @ApiResponse({ status: 404, description: 'User not found' })
-  async updateMyProfile(@Req() req: any, @Body() dto: UpdateUserProfileDto) {
-    const userId = req.user?.id || req.headers['x-user-id'];
-    return this.usersService.updateProfile(userId, dto);
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async updateMyProfile(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateUserProfileDto,
+  ) {
+    return this.usersService.updateProfile(user.id, dto);
   }
 
-  @Post('users/me/payout-methods')
+  @UseGuards(JwtAuthGuard)
   @ApiBearerAuth('JWT-auth')
-  @ApiHeader({
-    name: 'x-user-id',
-    required: false,
-    description: 'Owner UUID header for testing when JWT guard is not attached',
-  })
+  @Delete('users/me')
+  @ApiOperation({ summary: 'Soft-delete current user account' })
+  @ApiResponse({ status: 200, description: 'Account soft-deleted' })
+  @ApiResponse({ status: 401, description: 'Unauthorized' })
+  async deleteMyAccount(@CurrentUser() user: AuthenticatedUser) {
+    return this.usersService.softDeleteUser(user.id);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER)
+  @ApiBearerAuth('JWT-auth')
+  @Post('users/me/payout-methods')
   @ApiOperation({ summary: 'Add a payout method for the authenticated owner' })
   @ApiResponse({ status: 201, description: 'Payout method added' })
   @ApiResponse({ status: 400, description: 'Validation error' })
-  async addPayoutMethod(@Req() req: any, @Body() dto: CreatePayoutMethodDto) {
-    const ownerId = req.user?.id || req.headers['x-user-id'];
-    return this.usersService.addPayoutMethod(ownerId, dto);
+  @ApiResponse({ status: 409, description: 'Default payout method conflict' })
+  async addPayoutMethod(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: CreatePayoutMethodDto,
+  ) {
+    return this.usersService.addPayoutMethod(user.id, dto);
   }
 
-  @Delete('users/me/payout-methods/:methodId')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER)
   @ApiBearerAuth('JWT-auth')
-  @ApiHeader({
-    name: 'x-user-id',
-    required: false,
-    description: 'Owner UUID header for testing when JWT guard is not attached',
+  @Patch('users/me/payout-methods/:methodId/default')
+  @ApiOperation({
+    summary: 'Atomically set a payout method as the owner default',
   })
+  @ApiParam({
+    name: 'methodId',
+    description: 'Payout method UUID',
+    format: 'uuid',
+  })
+  @ApiResponse({ status: 200, description: 'Default payout method updated' })
+  @ApiResponse({ status: 404, description: 'Payout method not found' })
+  @ApiResponse({ status: 409, description: 'Default payout method conflict' })
+  async setDefaultPayoutMethod(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('methodId', ParseUUIDPipe) methodId: string,
+  ) {
+    return this.usersService.setDefaultPayoutMethod(user.id, methodId);
+  }
+
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER)
+  @ApiBearerAuth('JWT-auth')
+  @Delete('users/me/payout-methods/:methodId')
   @ApiOperation({ summary: 'Remove a payout method by UUID' })
-  @ApiParam({ name: 'methodId', description: 'Payout method UUID', format: 'uuid' })
+  @ApiParam({
+    name: 'methodId',
+    description: 'Payout method UUID',
+    format: 'uuid',
+  })
   @ApiResponse({ status: 200, description: 'Payout method deleted' })
   @ApiResponse({ status: 404, description: 'Payout method not found' })
   async removePayoutMethod(
-    @Req() req: any,
+    @CurrentUser() user: AuthenticatedUser,
     @Param('methodId', ParseUUIDPipe) methodId: string,
   ) {
-    const ownerId = req.user?.id || req.headers['x-user-id'];
-    await this.usersService.removePayoutMethod(ownerId, methodId);
+    await this.usersService.removePayoutMethod(user.id, methodId);
     return { deleted: true };
   }
 
   // --- Admin Panel Endpoints (Tenants/Owners CRM & Owner KYC Queue) ---
 
-  @Get('admin/users')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiBearerAuth('JWT-auth')
+  @Get('admin/users')
   @ApiOperation({ summary: 'List and filter users for admin panel' })
   @ApiResponse({ status: 200, description: 'Paginated list of users' })
   async listUsersForAdmin(@Query() query: AdminFilterUsersDto) {
     return this.usersService.findAllUsersForAdmin(query);
   }
 
-  @Patch('admin/users/:userId/status')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiBearerAuth('JWT-auth')
+  @Patch('admin/users/:userId/status')
   @ApiOperation({ summary: 'Update user status or badge (Admin)' })
   @ApiParam({ name: 'userId', description: 'Target user UUID', format: 'uuid' })
   @ApiResponse({ status: 200, description: 'User status/badge updated' })
@@ -161,8 +199,10 @@ export class UsersController {
     return this.usersService.updateUserStatusByAdmin(userId, dto);
   }
 
-  @Get('admin/owner-requests')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiBearerAuth('JWT-auth')
+  @Get('admin/owner-requests')
   @ApiOperation({ summary: 'List owner KYC requests for admin queue' })
   @ApiQuery({ name: 'status', required: false, enum: KycRequestStatus })
   @ApiQuery({ name: 'search', required: false, type: String })
@@ -174,23 +214,26 @@ export class UsersController {
     return this.usersService.listOwnerKycRequestsForAdmin(status, search);
   }
 
-  @Patch('admin/owner-requests/:requestId/review')
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.ADMIN)
   @ApiBearerAuth('JWT-auth')
-  @ApiHeader({
-    name: 'x-user-id',
-    required: false,
-    description: 'Admin UUID header for testing when JWT guard is not attached',
+  @Patch('admin/owner-requests/:requestId/review')
+  @ApiOperation({
+    summary:
+      'Approve, reject, or request documents for an owner KYC request (Admin)',
   })
-  @ApiOperation({ summary: 'Approve, reject, or request documents for an owner KYC request (Admin)' })
-  @ApiParam({ name: 'requestId', description: 'KYC request UUID', format: 'uuid' })
+  @ApiParam({
+    name: 'requestId',
+    description: 'KYC request UUID',
+    format: 'uuid',
+  })
   @ApiResponse({ status: 200, description: 'KYC request reviewed' })
   @ApiResponse({ status: 404, description: 'KYC request not found' })
   async reviewOwnerKycRequest(
-    @Req() req: any,
+    @CurrentUser() admin: AuthenticatedUser,
     @Param('requestId', ParseUUIDPipe) requestId: string,
     @Body() dto: AdminReviewOwnerKycDto,
   ) {
-    const adminId = req.user?.id || req.headers['x-user-id'];
-    return this.usersService.reviewOwnerKycRequest(adminId, requestId, dto);
+    return this.usersService.reviewOwnerKycRequest(admin.id, requestId, dto);
   }
 }
