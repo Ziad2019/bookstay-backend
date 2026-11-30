@@ -1,16 +1,24 @@
-// Path: src/users/users.module.ts
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { User } from './entities/user.entity';
-import { OwnerKycRequest } from './entities/owner-kyc-request.entity';
-import { OwnerPayoutMethod } from './entities/owner-payout-method.entity';
+import {
+  OwnerKycRequest,
+  OwnerPayoutMethod,
+  OwnerProfile,
+  User,
+  UserStats,
+} from './entities';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
-
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, OwnerKycRequest, OwnerPayoutMethod]),
+    TypeOrmModule.forFeature([
+      User,
+      OwnerProfile,
+      UserStats,
+      OwnerKycRequest,
+      OwnerPayoutMethod,
+    ]),
   ],
   controllers: [UsersController],
   providers: [UsersService],

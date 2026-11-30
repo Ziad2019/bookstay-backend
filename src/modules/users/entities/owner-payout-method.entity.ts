@@ -1,4 +1,3 @@
-// Path: src/users/entities/owner-payout-method.entity.ts
 import {
   Column,
   CreateDateColumn,
@@ -9,13 +8,17 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { Relation } from 'typeorm';
 import { Exclude } from 'class-transformer';
-import { EncryptionTransformer } from '../../../common/transformers/encryption.transformer';
+import { encryptedStringTransformer } from '../../../common/crypto/encryption.transformer';
 import { PayoutMethodType } from '../enums/user.enums';
 import { User } from './user.entity';
 
 @Entity('owner_payout_methods')
-@Index(['owner_id', 'is_default'])
+@Index('uq_one_default_payout', ['owner_id'], {
+  unique: true,
+  where: 'is_default',
+})
 export class OwnerPayoutMethod {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -23,11 +26,17 @@ export class OwnerPayoutMethod {
   @Column({ type: 'uuid' })
   owner_id: string;
 
-  @ManyToOne(() => User, (user) => user.payout_methods, { onDelete: 'CASCADE' })
+  @ManyToOne(() => User, (user) => user.payout_methods, {
+    onDelete: 'RESTRICT',
+  })
   @JoinColumn({ name: 'owner_id' })
-  owner: User;
+  owner: Relation<User>;
 
-  @Column({ type: 'enum', enum: PayoutMethodType })
+  @Column({
+    type: 'enum',
+    enum: PayoutMethodType,
+    enumName: 'payout_method_type',
+  })
   method_type: PayoutMethodType;
 
   @Column({ type: 'varchar', length: 100, nullable: true })
@@ -37,13 +46,13 @@ export class OwnerPayoutMethod {
   account_holder_name: string | null;
 
   /**
-   * Encrypted bank account number, InstaPay address/phone, or Vodafone Cash number
+   * Encrypted bank account number, InstaPay address/phone, or Vodafone Cash number (BYTEA)
    */
   @Exclude()
   @Column({
-    type: 'text',
+    type: 'bytea',
     select: false,
-    transformer: new EncryptionTransformer(),
+    transformer: encryptedStringTransformer,
   })
   account_identifier_enc: string;
 
@@ -52,10 +61,10 @@ export class OwnerPayoutMethod {
 
   @Exclude()
   @Column({
-    type: 'text',
+    type: 'bytea',
     nullable: true,
     select: false,
-    transformer: new EncryptionTransformer(),
+    transformer: encryptedStringTransformer,
   })
   iban_enc: string | null;
 

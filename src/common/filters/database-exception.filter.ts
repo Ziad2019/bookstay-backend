@@ -43,6 +43,7 @@ export class DatabaseExceptionFilter implements ExceptionFilter {
           'The requested dates are currently being booked by another guest';
         break;
       case '22P02':
+      case '23514':
         status = HttpStatus.BAD_REQUEST;
         message = 'Invalid value supplied';
         break;

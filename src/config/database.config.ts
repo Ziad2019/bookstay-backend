@@ -12,6 +12,6 @@ export const databaseConfig = (config: ConfigService): TypeOrmModuleOptions => (
   // each module registers its own entities via TypeOrmModule.forFeature([...])
   autoLoadEntities: true,
 
-  // dev only: auto-creates tables from entities. Switch to migrations before production.
-  synchronize: config.get<string>('NODE_ENV') !== 'production',
+  // Schema changes go through raw-SQL migrations only (never synchronize).
+  synchronize: false,
 });

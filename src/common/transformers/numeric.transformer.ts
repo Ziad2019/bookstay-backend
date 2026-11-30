@@ -1,17 +1,16 @@
 import { ValueTransformer } from 'typeorm';
 
-/**
- * node-postgres returns DECIMAL/NUMERIC columns as strings to avoid precision
- * loss, while our entities declare them as `number`. This transformer makes
- * the runtime value match the declared type.
- */
-export class NumericTransformer implements ValueTransformer {
-  to(value?: number | null): number | null | undefined {
-    return value;
-  }
+/** NUMERIC/DECIMAL (returned by pg as string) -> number. For rates/ratings only, NOT money. */
+export const numericTransformer: ValueTransformer = {
+  to: (v?: number | null) => v,
+  from: (v?: string | null) => (v == null ? null : parseFloat(v)),
+};
 
-  from(value?: string | number | null): number | null {
-    if (value === null || value === undefined) return null;
-    return Number(value);
-  }
-}
+/**
+ * BIGINT (returned by pg as string) -> number. Money is stored in minor units
+ * (piastres), so Number.MAX_SAFE_INTEGER (~9e15) is far beyond any realistic amount.
+ */
+export const bigintTransformer: ValueTransformer = {
+  to: (v?: number | null) => v,
+  from: (v?: string | null) => (v == null ? null : Number(v)),
+};
