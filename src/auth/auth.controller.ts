@@ -1,4 +1,3 @@
-// Path: src/auth/auth.controller.ts
 import {
   Body,
   ClassSerializerInterceptor,
@@ -8,6 +7,7 @@ import {
   HttpStatus,
   Post,
   Req,
+  Res,
   UseGuards,
   UseInterceptors,
 } from '@nestjs/common';
@@ -18,10 +18,11 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import type { Request } from 'express';
+import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
-import { CurrentUser, Public } from './decorators/auth.decorators';
+import { CurrentUser, Public, Roles } from './decorators/auth.decorators';
 import {
+  EnableTotpDto,
   ForgotPasswordDto,
   LoginDto,
   OtpLoginDto,
@@ -36,9 +37,37 @@ import {
   JwtAuthGuard,
   JwtRefreshGuard,
   LocalAuthGuard,
+  RolesGuard,
 } from './guards/auth.guards';
+import { RateLimit, RateLimitGuard } from './guards/rate-limit.guard';
 import type { AuthenticatedUser } from './interfaces/jwt-payload.interface';
 import { UsersService } from '../modules/users/users.service';
+import { UserRole } from '../modules/users/enums/user.enums';
+
+const REFRESH_COOKIE_NAME = 'refresh_token';
+
+function setRefreshCookie(
+  res: Response,
+  token: string,
+  ttlDays: number,
+): void {
+  res.cookie(REFRESH_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    path: '/api/v1/auth',
+    maxAge: ttlDays * 24 * 60 * 60 * 1000,
+  });
+}
+
+function clearRefreshCookie(res: Response): void {
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'strict',
+    path: '/api/v1/auth',
+  });
+}
 
 @ApiTags('Auth')
 @UseInterceptors(ClassSerializerInterceptor)
@@ -50,97 +79,144 @@ export class AuthController {
   ) {}
 
   /**
-   * 1. Email/Phone + Password Login (Uses Passport LocalAuthGuard)
-   *    Supports "remember me for 30 days" (remember_me) and optional 2FA
+   * 1. Email/Phone + Password Login (Passport LocalAuthGuard + sliding-window rate limit)
    */
   @Public()
-  @UseGuards(LocalAuthGuard)
+  @UseGuards(RateLimitGuard, LocalAuthGuard)
+  @RateLimit(10, 60, 'auth:login')
   @HttpCode(HttpStatus.OK)
   @Post('login')
   @ApiOperation({
     summary: 'Login with email/phone and password',
     description:
-      'Supports optional remember_me (30-day refresh token) and 2FA challenge if enabled on the account.',
+      'Issues a 15m JWT access token and sets an HttpOnly; Secure; SameSite=Strict refresh_token cookie.',
   })
   @ApiResponse({ status: 200, description: 'Tokens issued or 2FA challenge returned' })
   @ApiResponse({ status: 401, description: 'Invalid credentials' })
-  @ApiResponse({ status: 403, description: 'Account suspended' })
-  async login(@Req() req: Request, @Body() dto: LoginDto) {
+  @ApiResponse({ status: 403, description: 'Account suspended/inactive/rejected' })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded' })
+  async login(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() dto: LoginDto,
+  ) {
     const user = req.user as any;
-    return this.authService.loginWithPassword(
+    const result = await this.authService.loginWithPassword(
       user,
       dto.remember_me ?? false,
-      req.ip,
-      req.headers['user-agent'],
     );
+    if ('refresh_token' in result && result.refresh_token) {
+      setRefreshCookie(res, result.refresh_token, result.remember_me_days);
+    }
+    return result;
   }
 
   /**
-   * 2. Verify 2FA OTP Code & Complete Login (Owner Portal Login UI)
+   * 2. Verify 2FA Code (TOTP / SMS OTP) & Complete Login
    */
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(10, 60, 'auth:2fa')
   @HttpCode(HttpStatus.OK)
   @Post('2fa/verify')
-  @ApiOperation({ summary: 'Verify 2FA OTP code and complete login' })
+  @ApiOperation({ summary: 'Verify 2FA code and complete login' })
   @ApiResponse({ status: 200, description: '2FA verified and tokens issued' })
-  @ApiResponse({ status: 400, description: 'Invalid or expired OTP code' })
+  @ApiResponse({ status: 400, description: 'Invalid or expired code' })
   @ApiResponse({ status: 401, description: 'Expired or invalid temp token' })
-  async verify2fa(@Req() req: Request, @Body() dto: Verify2faDto) {
-    return this.authService.verify2faAndLogin(
-      dto,
-      req.ip,
-      req.headers['user-agent'],
-    );
+  async verify2fa(
+    @Res({ passthrough: true }) res: Response,
+    @Body() dto: Verify2faDto,
+  ) {
+    const result = await this.authService.verify2faAndLogin(dto);
+    setRefreshCookie(res, result.refresh_token, result.remember_me_days);
+    return result;
   }
 
   /**
-   * 3. Send 6-Digit SMS OTP (Client OTP Login & Owner Step 1 Phone Verification)
+   * 2b. TOTP 2FA Setup (Owner / Admin)
+   */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER, UserRole.ADMIN)
+  @ApiBearerAuth('JWT-auth')
+  @HttpCode(HttpStatus.OK)
+  @Post('2fa/totp/setup')
+  @ApiOperation({
+    summary: 'Generate and store encrypted TOTP 2FA secret (Owner/Admin)',
+  })
+  @ApiResponse({ status: 200, description: 'One-time otpauth URI returned' })
+  async setupTotp(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.setupTotp2fa(user.id);
+  }
+
+  /**
+   * 2c. Confirm & Enable TOTP 2FA (Owner / Admin)
+   */
+  @UseGuards(JwtAuthGuard, RolesGuard)
+  @Roles(UserRole.OWNER, UserRole.ADMIN)
+  @ApiBearerAuth('JWT-auth')
+  @HttpCode(HttpStatus.OK)
+  @Post('2fa/totp/enable')
+  @ApiOperation({ summary: 'Verify live TOTP code and enable 2FA (Owner/Admin)' })
+  @ApiResponse({ status: 200, description: 'TOTP 2FA enabled' })
+  async enableTotp(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: EnableTotpDto,
+  ) {
+    return this.authService.enableTotp2fa(user.id, dto.totp_code);
+  }
+
+  /**
+   * 3. Send 6-Digit SMS OTP
    */
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(5, 60, 'auth:otp:send')
   @HttpCode(HttpStatus.OK)
   @Post('otp/send')
   @ApiOperation({ summary: 'Send a 6-digit SMS OTP code' })
   @ApiResponse({ status: 200, description: 'OTP sent (includes dev_otp in non-production)' })
-  @ApiResponse({ status: 400, description: 'Validation error' })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded' })
   async sendOtp(@Body() dto: SendOtpDto) {
     return this.authService.sendPhoneOtp(dto);
   }
 
   /**
-   * 4. Verify Phone Ownership in Owner Registration Step 1 ("Send code")
+   * 4. Verify Phone Ownership
    */
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(10, 60, 'auth:otp:verify')
   @HttpCode(HttpStatus.OK)
   @Post('otp/verify-phone')
   @ApiOperation({ summary: 'Verify phone number ownership with OTP' })
   @ApiResponse({ status: 200, description: 'Phone verified successfully' })
-  @ApiResponse({ status: 400, description: 'Invalid or expired OTP code' })
   async verifyPhone(@Body() dto: VerifyPhoneOtpDto) {
     return this.authService.verifyPhoneOwnership(dto);
   }
 
   /**
-   * 5. Client Passwordless Login / Auto-Registration via Phone OTP (01ab0f16.png)
+   * 5. Client Passwordless Login / Auto-Registration via Phone OTP
    */
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(10, 60, 'auth:otp:login')
   @HttpCode(HttpStatus.OK)
   @Post('otp/login')
   @ApiOperation({
     summary: 'Passwordless client login or auto-registration via phone OTP',
   })
   @ApiResponse({ status: 200, description: 'Authenticated and tokens issued' })
-  @ApiResponse({ status: 400, description: 'Invalid or expired OTP code' })
-  @ApiResponse({ status: 403, description: 'Account suspended' })
-  async loginWithOtp(@Req() req: Request, @Body() dto: OtpLoginDto) {
-    return this.authService.loginOrRegisterWithPhoneOtp(
-      dto,
-      req.ip,
-      req.headers['user-agent'],
-    );
+  async loginWithOtp(
+    @Res({ passthrough: true }) res: Response,
+    @Body() dto: OtpLoginDto,
+  ) {
+    const result = await this.authService.loginOrRegisterWithPhoneOtp(dto);
+    setRefreshCookie(res, result.refresh_token, result.remember_me_days);
+    return result;
   }
 
   /**
-   * 6. Google OAuth 2.0 Redirect & Callback ("Continue with Google")
+   * 6. Google OAuth 2.0 Redirect & Callback
    */
   @Public()
   @UseGuards(GoogleAuthGuard)
@@ -156,17 +232,19 @@ export class AuthController {
   @Get('google/callback')
   @ApiOperation({ summary: 'Google OAuth 2.0 callback' })
   @ApiResponse({ status: 200, description: 'Google user authenticated and tokens issued' })
-  async googleAuthCallback(@Req() req: Request) {
+  @ApiResponse({ status: 409, description: 'Email already exists as a password account' })
+  async googleAuthCallback(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const googleUser = req.user as any;
-    return this.authService.handleGoogleLogin(
-      googleUser,
-      req.ip,
-      req.headers['user-agent'],
-    );
+    const result = await this.authService.handleGoogleLogin(googleUser);
+    setRefreshCookie(res, result.refresh_token, result.remember_me_days);
+    return result;
   }
 
   /**
-   * 7. Refresh Access & Refresh Tokens (Uses Passport JwtRefreshGuard)
+   * 7. Refresh Access & Refresh Tokens (Cookie, Body, or Bearer)
    */
   @Public()
   @UseGuards(JwtRefreshGuard)
@@ -174,15 +252,19 @@ export class AuthController {
   @Post('refresh')
   @ApiOperation({ summary: 'Rotate refresh token and issue new tokens' })
   @ApiResponse({ status: 200, description: 'New access and refresh tokens issued' })
-  @ApiResponse({ status: 401, description: 'Invalid, expired, or revoked refresh token' })
-  async refreshTokens(@Req() req: Request, @Body() _dto: RefreshTokenDto) {
+  @ApiResponse({ status: 401, description: 'Invalid, expired, revoked, or reused refresh token' })
+  async refreshTokens(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Body() _dto?: RefreshTokenDto,
+  ) {
     const refreshUser = req.user as any;
-    return this.authService.refreshTokens(
+    const result = await this.authService.refreshTokens(
       refreshUser.sub,
       refreshUser.rawRefreshToken,
-      req.ip,
-      req.headers['user-agent'],
     );
+    setRefreshCookie(res, result.refresh_token, result.remember_me_days);
+    return result;
   }
 
   /**
@@ -192,7 +274,7 @@ export class AuthController {
   @ApiBearerAuth('JWT-auth')
   @HttpCode(HttpStatus.OK)
   @Post('logout')
-  @ApiOperation({ summary: 'Logout and revoke refresh token(s)' })
+  @ApiOperation({ summary: 'Logout and revoke refresh token family' })
   @ApiBody({
     required: false,
     schema: {
@@ -200,41 +282,46 @@ export class AuthController {
       properties: {
         refresh_token: {
           type: 'string',
-          description: 'Optional specific refresh token to revoke (omit to revoke all sessions)',
-          example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
+          description:
+            'Optional specific refresh token to revoke (falls back to cookie; omit both to revoke all sessions)',
         },
       },
     },
   })
   @ApiResponse({ status: 200, description: 'Logged out successfully' })
-  @ApiResponse({ status: 401, description: 'Unauthorized' })
   async logout(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
     @CurrentUser() user: AuthenticatedUser,
     @Body('refresh_token') refreshToken?: string,
   ) {
-    return this.authService.logout(user.id, refreshToken);
+    const token = refreshToken || (req.cookies?.[REFRESH_COOKIE_NAME] as string | undefined);
+    clearRefreshCookie(res);
+    return this.authService.logout(user.id, token);
   }
 
   /**
-   * 9. Forgot & Reset Password via OTP ("Forgot password?")
+   * 9. Forgot & Reset Password via OTP
    */
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(5, 60, 'auth:password:forgot')
   @HttpCode(HttpStatus.OK)
   @Post('password/forgot')
   @ApiOperation({ summary: 'Request a password reset OTP' })
   @ApiResponse({ status: 200, description: 'Reset OTP sent' })
-  @ApiResponse({ status: 404, description: 'No account registered with this identifier' })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded' })
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
     return this.authService.initiateForgotPassword(dto);
   }
 
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(5, 60, 'auth:password:reset')
   @HttpCode(HttpStatus.OK)
   @Post('password/reset')
   @ApiOperation({ summary: 'Reset password using OTP code' })
   @ApiResponse({ status: 200, description: 'Password updated successfully' })
-  @ApiResponse({ status: 400, description: 'Invalid or expired OTP code' })
-  @ApiResponse({ status: 404, description: 'User account not found' })
   async resetPassword(@Body() dto: ResetPasswordDto) {
     return this.authService.resetPassword(dto);
   }

@@ -1,4 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { AuthRedisService } from '../../auth/services/auth-redis.service';
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 
@@ -8,7 +9,10 @@ describe('UsersController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [UsersController],
-      providers: [{ provide: UsersService, useValue: {} }],
+      providers: [
+        { provide: UsersService, useValue: {} },
+        { provide: AuthRedisService, useValue: { checkRateLimit: vi.fn() } },
+      ],
     }).compile();
 
     controller = module.get<UsersController>(UsersController);

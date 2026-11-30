@@ -1,4 +1,3 @@
-// Path: src/auth/strategies/jwt.strategy.ts
 import {
   ForbiddenException,
   Injectable,
@@ -14,16 +13,24 @@ import {
   AuthenticatedUser,
   JwtPayload,
 } from '../interfaces/jwt-payload.interface';
+import { AuthRedisService } from '../services/auth-redis.service';
+
+const BLOCKED_STATUSES: ReadonlySet<UserStatus> = new Set([
+  UserStatus.SUSPENDED,
+  UserStatus.REJECTED,
+  UserStatus.INACTIVE,
+]);
 
 /**
  * Passport JWT Strategy
- * Validates Bearer access tokens and ensures the user account is not suspended
+ * Validates Bearer access tokens and re-checks DB account status & soft-delete state.
  */
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(
     @InjectRepository(User)
     private readonly userRepo: Repository<User>,
+    private readonly authRedis: AuthRedisService,
   ) {
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
@@ -39,13 +46,15 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     }
 
     const user = await this.userRepo.findOne({ where: { id: payload.sub } });
-    if (!user) {
+    if (!user || user.deleted_at) {
+      await this.authRedis.revokeAllForUser(payload.sub);
       throw new UnauthorizedException('User account no longer exists');
     }
 
-    if (user.status === UserStatus.SUSPENDED) {
+    if (BLOCKED_STATUSES.has(user.status)) {
+      await this.authRedis.revokeAllForUser(user.id);
       throw new ForbiddenException(
-        'Your account has been temporarily suspended by the platform administration. Please contact support.',
+        'Your account is not active. Please contact support.',
       );
     }
 

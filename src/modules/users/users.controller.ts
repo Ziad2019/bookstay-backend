@@ -22,6 +22,7 @@ import {
 } from '@nestjs/swagger';
 import { CurrentUser, Public, Roles } from '../../auth/decorators/auth.decorators';
 import { JwtAuthGuard, RolesGuard } from '../../auth/guards/auth.guards';
+import { RateLimit, RateLimitGuard } from '../../auth/guards/rate-limit.guard';
 import type { AuthenticatedUser } from '../../auth/interfaces/jwt-payload.interface';
 import { UsersService } from './users.service';
 import { CreateClientDto } from './dto/create-client.dto';
@@ -44,16 +45,21 @@ export class UsersController {
   // --- Public Onboarding & Host Profile Endpoints ---
 
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(10, 60, 'users:register:client')
   @Post('users/register/client')
   @ApiOperation({ summary: 'Register a new client account' })
   @ApiResponse({ status: 201, description: 'Client registered successfully' })
   @ApiResponse({ status: 400, description: 'Validation error' })
   @ApiResponse({ status: 409, description: 'Email or phone already exists' })
+  @ApiResponse({ status: 429, description: 'Rate limit exceeded' })
   async registerClient(@Body() dto: CreateClientDto) {
     return this.usersService.createClient(dto);
   }
 
   @Public()
+  @UseGuards(RateLimitGuard)
+  @RateLimit(10, 60, 'users:register:owner')
   @Post('users/register/owner-kyc')
   @ApiOperation({
     summary:

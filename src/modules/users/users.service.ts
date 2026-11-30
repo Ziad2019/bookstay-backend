@@ -3,10 +3,12 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Brackets, DataSource, Repository } from 'typeorm';
+import { AuthRedisService } from '../../auth/services/auth-redis.service';
 import { hashPassword } from '../../common/crypto/password.util';
 import { maskTail } from '../../common/utils/mask.util';
 import { signStorageKey } from '../../common/utils/signed-url.util';
@@ -102,6 +104,8 @@ export class UsersService {
     @InjectRepository(OwnerPayoutMethod)
     private readonly payoutRepo: Repository<OwnerPayoutMethod>,
     private readonly dataSource: DataSource,
+    @Optional()
+    private readonly authRedis?: AuthRedisService,
   ) {}
 
   /**
@@ -375,6 +379,7 @@ export class UsersService {
     if (!result.affected) {
       throw new NotFoundException('User not found');
     }
+    await this.authRedis?.revokeAllForUser(userId);
     return { deleted: true };
   }
 
@@ -649,7 +654,15 @@ export class UsersService {
     if (dto.status) user.status = dto.status;
     if (dto.badge) user.badge = dto.badge;
 
-    return this.userRepo.save(user);
+    const saved = await this.userRepo.save(user);
+    if (
+      dto.status === UserStatus.SUSPENDED ||
+      dto.status === UserStatus.REJECTED ||
+      dto.status === UserStatus.INACTIVE
+    ) {
+      await this.authRedis?.revokeAllForUser(userId);
+    }
+    return saved;
   }
 
   async listOwnerKycRequestsForAdmin(

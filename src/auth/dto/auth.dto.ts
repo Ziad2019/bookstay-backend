@@ -11,7 +11,7 @@ import {
   MaxLength,
   MinLength,
 } from 'class-validator';
-import { OtpPurpose } from '../entities/otp-verification.entity';
+import { OtpPurpose } from '../enums/otp-purpose.enum';
 
 export class LoginDto {
   /**
@@ -146,13 +146,26 @@ export class Verify2faDto {
 }
 
 export class RefreshTokenDto {
-  @ApiProperty({
-    description: 'Valid refresh token',
+  @ApiPropertyOptional({
+    description: 'Valid refresh token (optional if sent via HttpOnly cookie)',
     example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
   })
+  @IsOptional()
   @IsString()
   @IsNotEmpty()
-  refresh_token: string;
+  refresh_token?: string;
+}
+
+export class EnableTotpDto {
+  @ApiProperty({
+    description: '6-digit TOTP code from authenticator app',
+    example: '123456',
+    minLength: 6,
+    maxLength: 6,
+  })
+  @IsString()
+  @Length(6, 6, { message: 'TOTP code must be 6 digits' })
+  totp_code: string;
 }
 
 export class ForgotPasswordDto {

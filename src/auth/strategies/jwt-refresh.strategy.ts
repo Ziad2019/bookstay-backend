@@ -1,14 +1,13 @@
-// Path: src/auth/strategies/jwt-refresh.strategy.ts
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { Request } from 'express';
+import type { Request } from 'express';
 import { JwtPayload } from '../interfaces/jwt-payload.interface';
 
 /**
  * Passport JWT Refresh Strategy
- * Extracts the refresh token from either the request body ('refresh_token')
- * or the Authorization Bearer header.
+ * Extracts the refresh token from HttpOnly cookie ('refresh_token'),
+ * request body ('refresh_token'), or Authorization Bearer header.
  */
 @Injectable()
 export class JwtRefreshStrategy extends PassportStrategy(
@@ -18,6 +17,7 @@ export class JwtRefreshStrategy extends PassportStrategy(
   constructor() {
     super({
       jwtFromRequest: ExtractJwt.fromExtractors([
+        (req: Request) => (req?.cookies?.refresh_token as string) || null,
         (req: Request) => req?.body?.refresh_token || null,
         ExtractJwt.fromAuthHeaderAsBearerToken(),
       ]),
@@ -35,6 +35,7 @@ export class JwtRefreshStrategy extends PassportStrategy(
 
     const authHeader = req.get('Authorization');
     const rawRefreshToken =
+      (req.cookies?.refresh_token as string | undefined) ||
       req.body?.refresh_token ||
       (authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : null);
 
